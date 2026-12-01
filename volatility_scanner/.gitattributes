@@ -1,0 +1,8 @@
+# LightGBM model files must keep LF line endings (CRLF makes the parser crash on Windows)
+models/*.txt -text
+models/*.json -text
+# files that run on the Linux server must stay LF
+*.sh text eol=lf
+Dockerfile text eol=lf
+*.yml text eol=lf
+Caddyfile text eol=lf

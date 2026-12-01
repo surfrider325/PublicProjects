@@ -1,0 +1,8 @@
+# SITE_ADDRESS=":80"            -> plain HTTP on the server's IP (restrict the firewall to your IP)
+# SITE_ADDRESS="scanner.you.com" -> Caddy gets and renews a Let's Encrypt certificate automatically
+{$SITE_ADDRESS} {
+	encode gzip
+	# basic_auth block written by bootstrap.sh (user + bcrypt hash), kept out of git
+	import /etc/caddy/auth.caddy
+	reverse_proxy app:8501
+}

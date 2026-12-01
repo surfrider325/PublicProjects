@@ -1,0 +1,42 @@
+# Runs on the Lightsail server in /opt/vol-scanner. Copied there by the deploy job on every release.
+#   app        Streamlit UI (internal only, port 8501)
+#   refresher  keeps the Massive daily-bar cache current (one API call every 15 min)
+#   caddy      public entry point: password prompt + automatic HTTPS when SITE_ADDRESS is a domain
+# TAG (the image version) and the app settings live in .env next to this file.
+name: vol-scanner
+
+x-app: &app
+  image: ghcr.io/surfrider325/vol-scanner:${TAG:-latest}
+  restart: unless-stopped
+  env_file: .env
+  volumes:
+    - bars:/data
+
+services:
+  app:
+    <<: *app
+    expose: ["8501"]
+
+  refresher:
+    <<: *app
+    command: ["python", "vol_data.py", "--loop", "900"]
+    healthcheck:
+      disable: true
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [app]
+    ports: ["80:80", "443:443"]
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./auth.caddy:/etc/caddy/auth.caddy:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  bars:
+  caddy_data:
+  caddy_config:

@@ -1,4 +1,4 @@
-﻿"""
+"""
 Volatility Expansion Scanner — Streamlit app
 ============================================
 Ranks S&P 500 stocks by how much they are expected to MOVE over the next
@@ -14,6 +14,7 @@ Needs: models/vol5_lgbm.txt + models/vol5_meta.json  (python vol_model_train.py)
 """
 from __future__ import annotations
 import json
+import os
 from datetime import datetime, time as dtime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -23,13 +24,12 @@ import pandas as pd
 import lightgbm as lgb
 import plotly.graph_objects as go
 import streamlit as st
-import yfinance as yf
-
+import vol_data
 import vol_features as vf
 
 HERE = Path(__file__).resolve().parent
-MODEL_DIR = HERE / "models"
-DEFAULT_UNIVERSE = Path(r"C:\Users\rcsch\OneDrive\Documents\massive\sp500.txt")
+MODEL_DIR = Path(os.environ.get("MODEL_DIR", HERE / "models"))
+DEFAULT_UNIVERSE = os.environ.get("UNIVERSE_FILE", str(HERE / "universe" / "sp500.txt"))
 ET = ZoneInfo("America/New_York")
 DARK = dict(template="plotly_dark", paper_bgcolor="#0d1117", plot_bgcolor="#0d1117",
             font=dict(family="monospace", size=12), margin=dict(l=40, r=20, t=40, b=30))
@@ -47,51 +47,13 @@ def load_model():
     return booster, meta, oos
 
 
-def read_universe(path: str) -> list[str]:
-    p = Path(path)
-    if not p.exists():
-        return []
-    lines = p.read_text(encoding="utf-8").splitlines()
-    return [l.strip().upper() for l in lines if l.strip() and not l.startswith("#")]
-
-
-def yf_sym(t: str) -> str:
-    return t.replace(".", "-")
+read_universe = vol_data.read_universe
 
 
 @st.cache_data(ttl=900, show_spinner=False)
-def fetch_bars(tickers: tuple[str, ...], period: str = "2y") -> dict[str, pd.DataFrame]:
-    """Batch daily OHLCV from yfinance -> {ticker: frame}. Includes SPY under 'SPY'."""
-    syms = sorted({yf_sym(t) for t in tickers} | {"SPY"})
-    raw = yf.download(syms, period=period, interval="1d", auto_adjust=True,
-                      progress=False, group_by="ticker", threads=True)
-    out = {}
-    for s in syms:
-        try:
-            d = raw[s] if isinstance(raw.columns, pd.MultiIndex) else raw
-            d = d[["Open", "High", "Low", "Close", "Volume"]].dropna(subset=["Close"])
-            d.index = pd.to_datetime(d.index).tz_localize(None)
-            if len(d):
-                out[s] = d
-        except KeyError:
-            continue
-    # yfinance batch downloads sometimes omit the latest session for some symbols; retry those.
-    if out:
-        newest = max(d.index.max() for d in out.values())
-        stale = [s for s in syms if s not in out or out[s].index.max() < newest]
-        if stale:
-            again = yf.download(stale, period=period, interval="1d", auto_adjust=True,
-                                progress=False, group_by="ticker", threads=False)
-            for s in stale:
-                try:
-                    d = again[s] if isinstance(again.columns, pd.MultiIndex) else again
-                    d = d[["Open", "High", "Low", "Close", "Volume"]].dropna(subset=["Close"])
-                    d.index = pd.to_datetime(d.index).tz_localize(None)
-                    if len(d) and (s not in out or d.index.max() > out[s].index.max()):
-                        out[s] = d
-                except KeyError:
-                    continue
-    return out
+def fetch_bars(tickers: tuple[str, ...]) -> dict[str, pd.DataFrame]:
+    """{ticker: daily OHLCV} incl. 'SPY'. Source per DATA_SOURCE (massive / yfinance / fixture)."""
+    return vol_data.get_bars(list(tickers))
 
 
 def drop_partial_session(bars: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
@@ -230,6 +192,10 @@ with st.sidebar:
     if st.button("🔄 Refresh data"):
         fetch_bars.clear(); score_all.clear()
     st.markdown("---")
+    _src = vol_data.source()
+    _ci = vol_data.cache_info() if _src == "massive" else {}
+    st.caption(f"Data: **{_src}**" + (f" · cache through {_ci.get('latest_session')} · refreshed {_ci.get('last_refresh', '')[:16]}"
+                                      if _ci else ""))
     st.caption(f"Model trained through **{meta['trained_through']}** on {meta['tickers']} tickers. "
                f"OOS rank-IC vs realised move: **{meta['overall']['ic_move_size']:.2f}** "
                f"(naive trailing vol: {meta['overall']['ic_move_size_naive']:.2f}).")

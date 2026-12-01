@@ -2,18 +2,46 @@
 
 Ranks S&P 500 stocks by how much they are expected to **move** over the next 5 sessions and shows a calibrated price range for each. It makes **no directional call**. That's deliberate: the research below found that technical indicators predict volatility well and direction not at all.
 
-## Run
+## Run locally
 
 ```
-pip install -r requirements_vol.txt
+pip install -r requirements.txt
 streamlit run vol_scanner_app.py        # or launch_vol_scanner.bat (port 8502)
 ```
 
-The app downloads daily bars from yfinance, scores each stock with `models/vol5_lgbm.txt` and shows three tabs:
+The app scores each stock with `models/vol5_lgbm.txt` and shows three tabs:
 
 - **Scanner**: shows the expansion ratio (predicted next-5-day vol ÷ trailing 20-day vol), the expected ±1σ 5-day move, and 68% / 90% price ranges. The table is sortable and downloadable.
 - **Ticker detail**: shows a candlestick chart with a 5-session range cone and the stock's out-of-sample track record.
 - **Model card**: shows the walk-forward results, a live check of every prediction made after training ended, the decile lift and the feature importance.
+
+### Data sources (`vol_data.py`, set with `DATA_SOURCE`)
+
+| Source | When it's used | Notes |
+|---|---|---|
+| `massive` | the default whenever `MASSIVE_API_KEY` is set | Massive's grouped-daily endpoint returns every stock's bar in one request. The cache sits in `DATA_DIR/daily_bars.parquet`: the first fill takes about 45 seconds, later refreshes are one call. Splits and reused tickers are handled automatically. Use this in the cloud. |
+| `yfinance` | when no Massive key is set | Fine at home. Yahoo often blocks cloud IP addresses. |
+| `fixture` | tests and CI | Reads a parquet file named in `VOL_FIXTURE`. |
+
+Other settings: `MODEL_DIR`, `UNIVERSE_FILE` (default `universe/sp500.txt`), `DATA_DIR` (default `./data`).
+
+## Deploy
+
+On every merge to `ray`, GitHub Actions tests the app, builds the Docker image and deploys it to an AWS Lightsail server. See [`deploy/README.md`](deploy/README.md) for the one-time setup.
+
+## Tests
+
+```
+pip install -r requirements-dev.txt
+pytest -q tests
+```
+
+The tests cover:
+- **No look-ahead:** features don't change when future bars are altered.
+- **Scale-free features:** multiplying all prices by 10 leaves them unchanged.
+- **Model contract:** the model and the feature code still match.
+- **Data handling:** session dates, parsing, and trimming history for reused tickers.
+- **App smoke test:** a full headless run of the app on synthetic data.
 
 ## Retrain
 
