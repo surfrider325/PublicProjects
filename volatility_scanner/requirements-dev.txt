@@ -1,0 +1,5 @@
+-r requirements.txt
+pytest==9.2.0
+# research/ and training scripts
+scipy==1.17.1
+scikit-learn==1.8.0

@@ -1,0 +1,5 @@
+models/vol5_oos.parquet
+__pycache__/
+data/
+.env
+auth.caddy

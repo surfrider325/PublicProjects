@@ -1,0 +1,11 @@
+**/__pycache__
+**/*.pyc
+data/
+tests/
+research/
+deploy/
+models/vol5_oos.parquet
+*.bat
+*.md
+.gitignore
+.gitattributes
