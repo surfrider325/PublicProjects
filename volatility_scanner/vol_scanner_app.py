@@ -160,18 +160,25 @@ def live_validation(frame: pd.DataFrame, trained_through: str, k: dict) -> dict 
 
 
 def cone_chart(tkr: str, bars: pd.DataFrame, row: pd.Series, k: dict) -> go.Figure:
-    d = bars.tail(130)
-    fig = go.Figure(go.Candlestick(x=d.index, open=d["Open"], high=d["High"], low=d["Low"], close=d["Close"],
+    d = bars.tail(60)
+    fig = go.Figure(go.Candlestick(x=list(d.index), open=d["Open"], high=d["High"], low=d["Low"], close=d["Close"],
                                    increasing_line_color="#00cc88", decreasing_line_color="#ff4466", name=tkr))
     c0, sd = float(row["close"]), float(row["sig_d"])
-    fut = pd.bdate_range(d.index[-1], periods=vf.H + 1)
+    fut = list(pd.bdate_range(d.index[-1], periods=vf.H + 1))
     j = np.arange(vf.H + 1)
-    for lvl, col in [("90", "rgba(255,170,0,0.15)"), ("68", "rgba(100,180,255,0.30)")]:
+    for lvl, col, edge in [("90", "rgba(255,170,0,0.18)", "rgba(255,170,0,0.7)"),
+                           ("68", "rgba(100,180,255,0.35)", "rgba(100,180,255,0.9)")]:
         hi = c0 * np.exp(k[lvl] * sd * np.sqrt(j)); lo = c0 * np.exp(-k[lvl] * sd * np.sqrt(j))
-        fig.add_trace(go.Scatter(x=np.r_[fut, fut[::-1]], y=np.r_[hi, lo[::-1]], fill="toself",
-                                 fillcolor=col, line=dict(width=0), name=f"{lvl}% range", hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=fut + fut[::-1], y=list(hi) + list(lo[::-1]), mode="lines",
+                                 fill="toself", fillcolor=col, line=dict(width=1, color=edge),
+                                 name=f"{lvl}% range: ${lo[-1]:,.2f} – ${hi[-1]:,.2f}"))
+    fig.add_trace(go.Scatter(x=[fut[0], fut[-1]], y=[c0, c0], mode="lines",
+                             line=dict(color="#888", dash="dot", width=1), name=f"last close ${c0:,.2f}"))
     fig.update_layout(**DARK, height=520, xaxis_rangeslider_visible=False,
+                      legend=dict(orientation="h", y=-0.12),
                       title=f"{tkr} — expected 5-session range (direction-neutral)")
+    fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])],
+                     range=[d.index[0] - pd.Timedelta(days=1), fut[-1] + pd.Timedelta(hours=18)])
     return fig
 
 
@@ -276,7 +283,7 @@ with tab_detail:
         m1.metric("Close", f"${s['Close']:,.2f}")
         m2.metric("Expansion ×", f"{s['Expansion ×']:.2f}", f"rank {s['Expansion rank']:.0f}/100")
         m3.metric("±1σ 5d move", f"{s['±1σ 5d move %']:.2f}%")
-        m4.metric("90% range (5d)", f"${s['90% low']:,.2f} – ${s['90% high']:,.2f}")
+        m4.metric("90% range (5d)", f"\\${s['90% low']:,.2f} – \\${s['90% high']:,.2f}")
         bars = fetch_bars(tuple(universe))[tkr]
         if not include_partial:
             bars = drop_partial_session({tkr: bars})[tkr]
