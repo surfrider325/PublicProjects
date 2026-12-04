@@ -1,0 +1,45 @@
+# Runs on the EC2 server in /opt/market-data (separate from the vol-scanner stack).
+#   db         PostgreSQL 16 + TimescaleDB. Listens on 127.0.0.1:5432 only: reachable from
+#              the server itself or through an SSH tunnel, never from the internet.
+#   collector  hourly Massive sync (see collector.py for the schedule)
+# Secrets (MASSIVE_API_KEY, POSTGRES_PASSWORD) live in .env next to this file, on the server only.
+name: market-data
+
+services:
+  db:
+    image: timescale/timescaledb:latest-pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: market
+      POSTGRES_DB: market
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      TS_TUNE_MEMORY: 1536MB        # leave the rest of the 4 GB box for the scanner
+      TS_TUNE_NUM_CPUS: "2"
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U market -d market"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  collector:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      MASSIVE_API_KEY: ${MASSIVE_API_KEY:?set MASSIVE_API_KEY in .env}
+      DATABASE_URL: postgresql://market:${POSTGRES_PASSWORD}@db:5432/market
+      WORKERS: "6"
+      TZ: America/New_York
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+volumes:
+  pgdata:
