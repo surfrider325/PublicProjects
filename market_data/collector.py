@@ -5,6 +5,8 @@ Commands
     python collector.py sync                # one hourly-style sync right now
     python collector.py backfill --years 2  # load history; resumable, safe to re-run
     python collector.py splits              # refresh the splits table
+    python collector.py daily               # refresh the daily feeds now
+    python collector.py feeds-backfill --years 2   # load daily-feed history
     python collector.py status              # row counts, freshness, recent runs
 
 Schedule (America/New_York, Mon-Fri)
@@ -13,7 +15,8 @@ Schedule (America/New_York, Mon-Fri)
     Each sync starts from the newest stored bar for each ticker, so a missed or
     skipped run loses nothing: the next one fills the gap.
     Daytime runs are skipped when Massive reports the market closed (holidays).
-    The 20:20 sweep also refreshes stock splits.
+    The 20:20 sweep also refreshes stock splits and the daily feeds in feeds.py
+    (short volume, short interest, news, all-ticker daily bars, Cboe volatility indexes).
 
 Settings (environment)
     MASSIVE_API_KEY  required
@@ -37,6 +40,8 @@ from zoneinfo import ZoneInfo
 
 import psycopg
 import requests
+
+import feeds
 
 API_BASE = "https://api.massive.com"
 ET = ZoneInfo("America/New_York")
@@ -329,9 +334,16 @@ def run_forever(api: Massive) -> None:
                 finish_run(conn, start_run(conn, "hourly", market), 0, 0, 0, "skipped: market closed")
             if slot.hour == SLOT_HOURS[-1]:
                 refresh_splits(api)
+                feeds.run_daily(api, db, start_run, finish_run)
         except Exception:
             log.exception("run failed; will try again next slot")
             _local.conn = None          # reconnect next time in case the DB restarted
+
+
+def _feeds_backfill(api: Massive, years: float) -> None:
+    today = datetime.now(ET).date()
+    start = today - timedelta(days=int(365.25 * years))
+    feeds.run_feeds(api, db, start_run, finish_run, start, today, "backfill", workers=6)
 
 
 def status() -> None:
@@ -342,6 +354,12 @@ def status() -> None:
     rng = q("SELECT min(backfilled_from), max(last_ts), count(*) FROM raw.ingest_state")[0]
     print(f"minute bars: ~{rows:,} rows, {size} on disk")
     print(f"tickers: {rng[2]}  history from: {rng[0]}  newest bar: {rng[1]}")
+    print("daily feeds:")
+    for t, dc in (("raw.short_volume", "date"), ("raw.short_interest", "settlement_date"),
+                  ("raw.news", "published_utc::date"), ("raw.daily_bars", "date"),
+                  ("raw.cboe_index_daily", "date")):
+        n, lo, hi = q(f"SELECT count(*), min({dc}), max({dc}) FROM {t}")[0]
+        print(f"   {t:24} {n:>12,} rows  {lo} .. {hi}")
     print("recent runs:")
     for r in q("SELECT id, kind, started_at AT TIME ZONE 'America/New_York', finished_at - started_at, "
                "market, rows, errors, left(note, 60) FROM raw.collector_runs ORDER BY id DESC LIMIT 10"):
@@ -353,8 +371,11 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("run"); sub.add_parser("sync"); sub.add_parser("splits"); sub.add_parser("status")
+    sub.add_parser("daily", help="refresh the daily feeds now (short volume/interest, news, daily bars, Cboe)")
     b = sub.add_parser("backfill")
     b.add_argument("--years", type=float, default=2)
+    fb = sub.add_parser("feeds-backfill", help="load history for the daily feeds")
+    fb.add_argument("--years", type=float, default=2)
     args = p.parse_args(argv)
 
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), stream=sys.stdout,
@@ -379,7 +400,9 @@ def main(argv: list[str] | None = None) -> int:
     {"run": lambda: run_forever(api),
      "sync": lambda: sync(api),
      "splits": lambda: refresh_splits(api),
-     "backfill": lambda: backfill(api, args.years)}[args.cmd]()
+     "backfill": lambda: backfill(api, args.years),
+     "daily": lambda: feeds.run_daily(api, db, start_run, finish_run),
+     "feeds-backfill": lambda: _feeds_backfill(api, args.years)}[args.cmd]()
     return 0
 
 

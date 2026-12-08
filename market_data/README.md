@@ -17,6 +17,12 @@ Massive API ──► collector (hourly, Mon–Fri) ──► Postgres/Timescale
 | `raw.splits` | Stock splits, refreshed nightly, for adjusting prices on read. |
 | `raw.ingest_state` | Newest stored bar and backfill progress per ticker. |
 | `raw.collector_runs` | One row per run: when, market status, rows written, errors. |
+| `raw.short_volume` | Daily off-exchange short volume and short-volume ratio (%) for every US ticker, by venue (Massive, from FINRA). |
+| `raw.short_interest` | Short interest, average daily volume and days to cover, per ticker per twice-monthly settlement date. |
+| `raw.news` | Every Massive news article: title, publisher, tickers, keywords, and the full response in `raw` (jsonb). |
+| `raw.news_sentiment` | View: one row per article per ticker with Massive's sentiment (`positive` / `neutral` / `negative`) and reasoning. |
+| `raw.daily_bars` | Unadjusted daily OHLCV for **every** US ticker (about 11,000 a day), from Massive's grouped daily bars. |
+| `raw.cboe_index_daily` | Cboe VIX, VIX9D, VIX3M, VIX6M, VXN (OHLC) and VVIX, SKEW (close only), full history. |
 
 Unadjusted prices are stored so history never shifts after a split. Massive's
 `adjusted=true` is relative to *today*, so it changes old bars every time a split happens.
@@ -25,7 +31,9 @@ Unadjusted prices are stored so history never shifts after a split. Massive's
 
 Mon–Fri at :20 past the hour from 10:20 to 16:20 ET, plus 20:20 for after-hours.
 Starter data is 15 minutes delayed, so each run collects every bar through :05.
-Each run starts from the newest stored bar per ticker (minus a 30-minute overlap to pick up
+The 20:20 run also refreshes the daily feeds: the last 7 days of short volume, news and
+daily bars (to pick up late corrections), the last 75 days of short interest, and the full
+Cboe files. Each run starts from the newest stored bar per ticker (minus a 30-minute overlap to pick up
 corrections), so a missed run loses nothing. Daytime runs skip market holidays. The ticker
 list is `universe/sp500.txt`.
 
@@ -37,6 +45,8 @@ docker compose logs -f collector                                   # live log
 docker compose exec collector python collector.py status           # rows, size, freshness, last runs
 docker compose exec collector python collector.py sync             # sync now
 docker compose run -d --rm --name md-backfill collector python collector.py backfill --years 2   # resumable; follow with: docker logs -f md-backfill
+docker compose exec collector python collector.py daily            # refresh daily feeds now
+docker compose run -d --rm --name md-feeds collector python collector.py feeds-backfill --years 2
 docker compose exec db psql -U market market                       # SQL shell
 ```
 
@@ -68,6 +78,19 @@ WHERE ticker = 'AAPL'
   AND (ts AT TIME ZONE 'America/New_York')::time >= '09:30'
   AND (ts AT TIME ZONE 'America/New_York')::time <  '16:00'
 GROUP BY 1 ORDER BY 1;
+```
+
+VIX term structure (contango when VIX3M > VIX) and an S&P 500 stock's short-volume ratio:
+
+```sql
+SELECT v.date, v.close AS vix, m.close AS vix3m, m.close / v.close - 1 AS contango
+FROM raw.cboe_index_daily v JOIN raw.cboe_index_daily m ON m.date = v.date AND m.symbol = 'VIX3M'
+WHERE v.symbol = 'VIX' ORDER BY v.date DESC LIMIT 20;
+
+SELECT date, short_volume_ratio FROM raw.short_volume WHERE ticker = 'TSLA' ORDER BY date DESC LIMIT 20;
+
+SELECT published_utc, sentiment, title FROM raw.news_sentiment
+WHERE ticker = 'NVDA' ORDER BY published_utc DESC LIMIT 20;
 ```
 
 ## Install or update

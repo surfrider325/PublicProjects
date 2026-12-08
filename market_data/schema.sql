@@ -72,3 +72,93 @@ CREATE TABLE IF NOT EXISTS raw.collector_runs (
     errors       int,
     note         text
 );
+
+-- ---------------------------------------------------------------------------
+-- Daily feeds (feeds.py). Refreshed by the 20:20 ET run; history via
+-- `collector.py feeds-backfill`. All rows are stored as the source returns them.
+
+-- Massive /stocks/v1/short-volume: FINRA off-exchange short volume, all tickers, per day.
+CREATE TABLE IF NOT EXISTS raw.short_volume (
+    ticker                              text NOT NULL,
+    date                                date NOT NULL,
+    total_volume                        double precision,
+    short_volume                        double precision,
+    exempt_volume                       double precision,
+    non_exempt_volume                   double precision,
+    short_volume_ratio                  double precision,   -- percent, as returned
+    nyse_short_volume                   double precision,
+    nyse_short_volume_exempt            double precision,
+    nasdaq_carteret_short_volume        double precision,
+    nasdaq_carteret_short_volume_exempt double precision,
+    nasdaq_chicago_short_volume         double precision,
+    nasdaq_chicago_short_volume_exempt  double precision,
+    adf_short_volume                    double precision,
+    adf_short_volume_exempt             double precision,
+    fetched_at                          timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (ticker, date)
+);
+CREATE INDEX IF NOT EXISTS short_volume_date ON raw.short_volume (date);
+
+-- Massive /stocks/v1/short-interest: positions as of each twice-monthly settlement date.
+CREATE TABLE IF NOT EXISTS raw.short_interest (
+    ticker            text NOT NULL,
+    settlement_date   date NOT NULL,
+    short_interest    bigint,
+    avg_daily_volume  bigint,
+    days_to_cover     double precision,
+    fetched_at        timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (ticker, settlement_date)
+);
+CREATE INDEX IF NOT EXISTS short_interest_date ON raw.short_interest (settlement_date);
+
+-- Massive /v2/reference/news: one row per article; `raw` keeps the full response
+-- (publisher, image, insights). Use raw.news_sentiment for per-ticker sentiment.
+CREATE TABLE IF NOT EXISTS raw.news (
+    id             text PRIMARY KEY,
+    published_utc  timestamptz NOT NULL,
+    title          text,
+    author         text,
+    description    text,
+    article_url    text,
+    publisher      text,
+    tickers        text[],
+    keywords       text[],
+    raw            jsonb NOT NULL,
+    fetched_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS news_published ON raw.news (published_utc);
+CREATE INDEX IF NOT EXISTS news_tickers ON raw.news USING gin (tickers);
+
+CREATE OR REPLACE VIEW raw.news_sentiment AS
+SELECT n.id AS news_id, n.published_utc, i->>'ticker' AS ticker,
+       i->>'sentiment' AS sentiment, i->>'sentiment_reasoning' AS sentiment_reasoning, n.title
+FROM raw.news n, jsonb_array_elements(COALESCE(n.raw->'insights', '[]'::jsonb)) i;
+
+-- Massive /v2/aggs/grouped (adjusted=false): one unadjusted daily bar per US ticker per day.
+CREATE TABLE IF NOT EXISTS raw.daily_bars (
+    ticker      text NOT NULL,
+    date        date NOT NULL,
+    t           bigint,          -- Massive field t: Unix ms, as returned
+    o           double precision,
+    h           double precision,
+    l           double precision,
+    c           double precision,
+    v           double precision,
+    vw          double precision,
+    n           bigint,
+    fetched_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (ticker, date)
+);
+CREATE INDEX IF NOT EXISTS daily_bars_date ON raw.daily_bars (date);
+
+-- Cboe volatility indexes (cdn.cboe.com daily history CSVs). VVIX and SKEW publish a close only.
+CREATE TABLE IF NOT EXISTS raw.cboe_index_daily (
+    symbol      text NOT NULL,   -- VIX, VIX9D, VIX3M, VIX6M, VVIX, SKEW, VXN
+    date        date NOT NULL,
+    open        double precision,
+    high        double precision,
+    low         double precision,
+    close       double precision,
+    fetched_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (symbol, date)
+);
