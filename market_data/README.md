@@ -15,6 +15,7 @@ Massive API ──► collector (hourly, Mon–Fri) ──► Postgres/Timescale
 |---|---|
 | `raw.minute_bars` | One row per ticker per minute, exactly as Massive returns it (`t o h l c v vw n otc`), **unadjusted** (`adjusted=false`), all sessions 04:00–20:00 ET. Primary key `(ticker, ts)`. Chunks older than 14 days are compressed automatically. |
 | `raw.splits` | Stock splits, refreshed nightly, for adjusting prices on read. |
+| `raw.universe` | Every ticker followed: S&P 500 membership, still-listed flag, and join/leave/delist dates. |
 | `raw.ingest_state` | Newest stored bar and backfill progress per ticker. |
 | `raw.collector_runs` | One row per run: when, market status, rows written, errors. |
 | `raw.short_volume` | Daily off-exchange short volume and short-volume ratio (%) for every US ticker, by venue (Massive, from FINRA). |
@@ -34,8 +35,20 @@ Starter data is 15 minutes delayed, so each run collects every bar through :05.
 The 20:20 run also refreshes the daily feeds: the last 7 days of short volume, news and
 daily bars (to pick up late corrections), the last 75 days of short interest, and the full
 Cboe files. Each run starts from the newest stored bar per ticker (minus a 30-minute overlap to pick up
-corrections), so a missed run loses nothing. Daytime runs skip market holidays. The ticker
-list is `universe/sp500.txt`.
+corrections), so a missed run loses nothing. Daytime runs skip market holidays.
+
+## Which tickers
+
+`raw.universe` decides. Every night the collector reads the current S&P 500 list from
+Wikipedia's "List of S&P 500 companies". New members are added and backfilled 2 years
+automatically. A ticker that leaves the index **keeps being collected while it is still
+listed**, and stops only when Massive reports it inactive (acquired or delisted). Its
+history stays in the database either way. `universe/sp500.txt` only seeds the very first run.
+
+```sql
+SELECT ticker, in_sp500, listed, joined_sp500_at, left_sp500_at, delisted_at
+FROM raw.universe WHERE NOT in_sp500 OR joined_sp500_at IS NOT NULL ORDER BY ticker;
+```
 
 ## Commands (on the server)
 

@@ -162,3 +162,15 @@ CREATE TABLE IF NOT EXISTS raw.cboe_index_daily (
     fetched_at  timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (symbol, date)
 );
+
+-- Tickers the collector follows (see universe.py). Collected while in_sp500 OR listed.
+CREATE TABLE IF NOT EXISTS raw.universe (
+    ticker           text PRIMARY KEY,
+    in_sp500         boolean NOT NULL,
+    listed           boolean NOT NULL DEFAULT TRUE,
+    name             text,
+    joined_sp500_at  date,          -- first seen in the index by this collector (NULL = before tracking began)
+    left_sp500_at    date,
+    delisted_at      date,
+    last_checked     timestamptz
+);

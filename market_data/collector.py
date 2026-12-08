@@ -5,6 +5,7 @@ Commands
     python collector.py sync                # one hourly-style sync right now
     python collector.py backfill --years 2  # load history; resumable, safe to re-run
     python collector.py splits              # refresh the splits table
+    python collector.py universe            # refresh the ticker list, backfill new tickers
     python collector.py daily               # refresh the daily feeds now
     python collector.py feeds-backfill --years 2   # load daily-feed history
     python collector.py status              # row counts, freshness, recent runs
@@ -15,13 +16,15 @@ Schedule (America/New_York, Mon-Fri)
     Each sync starts from the newest stored bar for each ticker, so a missed or
     skipped run loses nothing: the next one fills the gap.
     Daytime runs are skipped when Massive reports the market closed (holidays).
-    The 20:20 sweep also refreshes stock splits and the daily feeds in feeds.py
+    The 20:20 sweep also refreshes the ticker list (universe.py: S&P 500 members plus
+    former members still listed; new tickers are backfilled automatically), stock splits
+    and the daily feeds in feeds.py
     (short volume, short interest, news, all-ticker daily bars, Cboe volatility indexes).
 
 Settings (environment)
     MASSIVE_API_KEY  required
     DATABASE_URL     postgresql://... (required)
-    UNIVERSE_FILE    one ticker per line (default: universe/sp500.txt)
+    UNIVERSE_FILE    seed list for the first run (default: universe/sp500.txt)
     WORKERS          parallel tickers (default 6)
 """
 from __future__ import annotations
@@ -42,6 +45,7 @@ import psycopg
 import requests
 
 import feeds
+import universe
 
 API_BASE = "https://api.massive.com"
 ET = ZoneInfo("America/New_York")
@@ -169,9 +173,30 @@ def finish_run(conn, rid: int, tickers: int, rows: int, errors: int, note: str =
 
 
 # --------------------------------------------------------------------------- jobs
+def universe_file() -> Path:
+    return Path(os.environ.get("UNIVERSE_FILE", Path(__file__).with_name("universe") / "sp500.txt"))
+
+
 def read_universe() -> list[str]:
-    path = Path(os.environ.get("UNIVERSE_FILE", Path(__file__).with_name("universe") / "sp500.txt"))
-    return [t.strip().upper() for t in path.read_text().splitlines() if t.strip() and not t.startswith("#")]
+    """Tickers to collect: raw.universe (S&P 500 members plus former members still listed).
+    Falls back to the bundled file before the first universe refresh."""
+    conn = db()
+    universe.seed_from_file(conn, universe_file())
+    tickers = universe.active_tickers(conn)
+    conn.commit()
+    return tickers
+
+
+def refresh_universe(api: "Massive", backfill_new: bool = True) -> dict:
+    conn = db()
+    rid = start_run(conn, "universe")
+    summary = universe.refresh(api, conn, universe_file())
+    finish_run(conn, rid, summary["collected"], len(summary["added"]), 0,
+               f"added {summary['added']} left_index {summary['left_index']} stopped {summary['stopped']}")
+    if backfill_new and summary["added"]:
+        log.info("backfilling %d new tickers", len(summary["added"]))
+        backfill(api, 2)       # only tickers without history do any work
+    return summary
 
 
 def _rollback_on_error(fn):
@@ -333,6 +358,10 @@ def run_forever(api: Massive) -> None:
                 conn = db()
                 finish_run(conn, start_run(conn, "hourly", market), 0, 0, 0, "skipped: market closed")
             if slot.hour == SLOT_HOURS[-1]:
+                try:
+                    refresh_universe(api)
+                except Exception:
+                    log.exception("universe refresh failed; keeping the current list")
                 refresh_splits(api)
                 feeds.run_daily(api, db, start_run, finish_run)
         except Exception:
@@ -371,6 +400,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("run"); sub.add_parser("sync"); sub.add_parser("splits"); sub.add_parser("status")
+    sub.add_parser("universe", help="refresh the ticker list now and backfill any new tickers")
     sub.add_parser("daily", help="refresh the daily feeds now (short volume/interest, news, daily bars, Cboe)")
     b = sub.add_parser("backfill")
     b.add_argument("--years", type=float, default=2)
@@ -402,6 +432,7 @@ def main(argv: list[str] | None = None) -> int:
      "splits": lambda: refresh_splits(api),
      "backfill": lambda: backfill(api, args.years),
      "daily": lambda: feeds.run_daily(api, db, start_run, finish_run),
+     "universe": lambda: refresh_universe(api),
      "feeds-backfill": lambda: _feeds_backfill(api, args.years)}[args.cmd]()
     return 0
 
